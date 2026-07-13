@@ -7,6 +7,7 @@ import tyro
 
 from .commands import (
     cmd_add,
+    cmd_attach,
     cmd_build,
     cmd_delete,
     cmd_dir,
@@ -21,6 +22,7 @@ from .commands import (
 )
 from .config import (
     AddCmd,
+    AttachCmd,
     BuildCmd,
     CLI,
     DeleteCmd,
@@ -52,6 +54,8 @@ def main() -> None:
                 cmd_delete(config, cmd)
             case StatusCmd() as cmd:
                 cmd_status(config, cmd)
+            case AttachCmd() as cmd:
+                cmd_attach(config, cmd)
             case ListCmd():
                 cmd_list(config)
             case GcCmd() as cmd:

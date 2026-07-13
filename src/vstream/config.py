@@ -124,6 +124,9 @@ class NewCmd:
     timeout: Annotated[str | None, DisallowNone, arg(aliases=("-t",))] = None
     """Auto-delete this stream after a duration (e.g. 24h, 90m, 7d, 1h30m)."""
 
+    tmux: bool = False
+    """After creating the stream, open/switch to a tmux session for it."""
+
 
 @dataclass
 class AddCmd:
@@ -156,6 +159,14 @@ class DeleteCmd:
 @dataclass
 class StatusCmd:
     """Show status of a stream."""
+
+    name: Annotated[str, arg(aliases=("-n",))] = field(default_factory=_detect_stream_from_cwd)
+    """Stream name. Defaults to current stream (detected from cwd)."""
+
+
+@dataclass
+class AttachCmd:
+    """Create or switch to a tmux session for a stream (one window per worktree)."""
 
     name: Annotated[str, arg(aliases=("-n",))] = field(default_factory=_detect_stream_from_cwd)
     """Stream name. Defaults to current stream (detected from cwd)."""
@@ -264,6 +275,7 @@ Subcommand = (
     | Annotated[AddCmd, subcommand("add")]
     | Annotated[DeleteCmd, subcommand("delete")]
     | Annotated[StatusCmd, subcommand("status")]
+    | Annotated[AttachCmd, subcommand("attach")]
     | Annotated[ListCmd, subcommand("list")]
     | Annotated[GcCmd, subcommand("gc")]
     | Annotated[RegenCmd, subcommand("regen")]

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .config import (
     AddCmd,
+    AttachCmd,
     BuildCmd,
     Config,
     DeleteCmd,
@@ -428,6 +429,10 @@ def cmd_new(config: Config, cmd: NewCmd) -> None:
     if cmd.timeout:
         schedule_reap(config, cmd.name, parse_duration(cmd.timeout))
 
+    # Optional: open a tmux session for the new stream
+    if cmd.tmux:
+        attach_stream(config, cmd.name)
+
 
 def cmd_add(config: Config, cmd: AddCmd) -> None:
     """Add a source to a stream."""
@@ -687,6 +692,48 @@ def cmd_fork(config: Config, cmd: ForkCmd) -> None:
 
     # Run post-create hook
     run_hook(config, "post-create", [str(dst_dir), cmd.new_name, *sources])
+
+
+def attach_stream(config: Config, name: str) -> None:
+    """Create-or-switch a tmux session for a stream, one window per worktree.
+
+    Idempotent: if the session exists, ensures a window per worktree and switches
+    to it. Uses `switch-client` when already inside tmux, else `attach`.
+    """
+    if shutil.which("tmux") is None:
+        print("tmux not found in PATH", file=sys.stderr)
+        return
+    stream_dir = get_stream_dir(config, name)
+    if not stream_dir.exists():
+        print(f"Stream not found: {name}", file=sys.stderr)
+        sys.exit(1)
+
+    sources = list_sources_in_stream(config, name)
+    sources.sort(key=lambda s: (s != "kernel", s))  # kernel window first
+
+    def tmux(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["tmux", *args], capture_output=True, text=True)
+
+    if tmux("has-session", "-t", f"={name}").returncode != 0:
+        first = sources[0] if sources else None
+        first_dir = str(stream_dir / first) if first else str(stream_dir)
+        tmux("new-session", "-d", "-s", name, "-n", first or "sh", "-c", first_dir)
+
+    existing = tmux("list-windows", "-t", f"={name}", "-F", "#{window_name}").stdout.split()
+    for src in sources:
+        if src not in existing:
+            tmux("new-window", "-t", name, "-n", src, "-c", str(stream_dir / src))
+
+    if os.environ.get("TMUX"):
+        tmux("switch-client", "-t", name)
+    else:
+        subprocess.run(["tmux", "attach", "-t", name])
+    print(f"tmux session: {name}")
+
+
+def cmd_attach(config: Config, cmd: AttachCmd) -> None:
+    """Create or switch to a tmux session for a stream."""
+    attach_stream(config, cmd.name)
 
 
 def cmd_build(config: Config, cmd: BuildCmd) -> None:
