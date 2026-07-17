@@ -1,19 +1,22 @@
-# vstream
+# workstream
 
-`vstream` creates named development contexts composed of Git worktrees. It
+`workstream` creates named development contexts composed of Git worktrees. It
 owns source selection and stream lifecycle; it does not build sources or
 launch virtual machines.
 
 ```sh
-vstream new sev-123 -s kernel -s fstests -b sev-123
-vstream source -n sev-123 kernel
-vstream context -n sev-123
-vstream exec -n sev-123 -- make -C kernel
+workstream new sev-123 -s kernel -s fstests -b sev-123
+workstream source -n sev-123 kernel
+workstream context -n sev-123
+workstream exec -n sev-123 -- make -C kernel
 ```
 
 The versioned context document records each source path, repository, commit,
-branch, and dirty state. `vstream context --format shell` exports namespaced
-variables such as `VSTREAM_SOURCE_KERNEL`.
+branch, and dirty state. `workstream context --format shell` exports namespaced
+variables such as `WORKSTREAM_SOURCE_KERNEL`.
+
+Configuration is loaded from `~/.config/workstream/config.toml`, or from
+`WORKSTREAM_CONFIG_PATH` when set.
 
 ## Hooks
 
@@ -21,12 +24,15 @@ Executable hooks may be placed in the configured `hooks_dir` using the names
 `post-create`, `post-add`, `post-fork`, and `pre-delete`. Hooks receive the JSON
 context document on stdin and these environment variables:
 
-- `VSTREAM_EVENT`
-- `VSTREAM_NAME`
-- `VSTREAM_DIR`
-- `VSTREAM_SOURCE_<NAME>`
+- `WORKSTREAM_EVENT`
+- `WORKSTREAM_NAME`
+- `WORKSTREAM_DIR`
+- `WORKSTREAM_SOURCE_<NAME>`
 
 Hook failures are warnings and do not roll back the stream operation.
+
+The `vstream` command, old configuration location, and `VSTREAM_*` environment
+variables remain as compatibility aliases during the rename transition.
 
 ## Vmrun integration
 

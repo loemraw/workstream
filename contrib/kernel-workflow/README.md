@@ -1,7 +1,7 @@
 # Kernel workflow helpers
 
 These optional scripts and kernel configuration fragments are not part of
-vstream's runtime. They are examples for building source trees selected by a
+workstream's runtime. They are examples for building source trees selected by a
 stream and expect the caller to provide `STREAM_DIR` (and, where documented,
 other source paths).
 
