@@ -1,7 +1,9 @@
 """Command implementations for vstream CLI."""
 
 import os
+import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -11,17 +13,17 @@ from pathlib import Path
 from .config import (
     AddCmd,
     AttachCmd,
-    BuildCmd,
     Config,
+    ContextCmd,
     DeleteCmd,
     DirCmd,
+    ExecCmd,
     ForkCmd,
     GcCmd,
     NewCmd,
     RegenCmd,
-    RunCmd,
+    SourceCmd,
     SourceSpec,
-    SshCmd,
     StatusCmd,
     get_source_dir,
     get_stream_dir,
@@ -55,7 +57,63 @@ def list_sources_in_stream(config: Config, stream_name: str) -> list[str]:
     return sources
 
 
-def run_hook(config: Config, hook_name: str, args: list[str]) -> None:
+def stream_context(config: Config, stream_name: str) -> dict[str, object]:
+    """Return a versioned snapshot of a stream and its worktrees."""
+    stream_dir = get_stream_dir(config, stream_name)
+    if not stream_dir.is_dir():
+        raise ValueError(f"stream not found: {stream_name}")
+    sources: dict[str, object] = {}
+    for source in list_sources_in_stream(config, stream_name):
+        path = get_source_dir(config, stream_name, source).resolve()
+        repo = find_worktree_repo(path)
+        sources[source] = {
+            "path": str(path),
+            "repository": str(repo.resolve()) if repo is not None else None,
+            "commit": _git_output(path, "rev-parse", "HEAD"),
+            "branch": _git_output(path, "branch", "--show-current") or None,
+            "dirty": bool(_git_output(path, "status", "--porcelain")),
+        }
+    return {
+        "schema_version": 1,
+        "name": stream_name,
+        "root": str(stream_dir.resolve()),
+        "sources": sources,
+    }
+
+
+def context_environment(context: dict[str, object]) -> dict[str, str]:
+    """Render stream context as stable, namespaced environment variables."""
+    name = context.get("name")
+    root = context.get("root")
+    sources = context.get("sources")
+    if not isinstance(name, str) or not isinstance(root, str) or not isinstance(sources, dict):
+        raise ValueError("invalid stream context")
+    environment = {"VSTREAM_NAME": name, "VSTREAM_DIR": root}
+    normalized: dict[str, str] = {}
+    for source, value in sources.items():
+        if not isinstance(source, str) or not isinstance(value, dict):
+            raise ValueError("invalid stream source context")
+        suffix = re.sub(r"[^A-Za-z0-9_]", "_", source).upper()
+        if suffix in normalized and normalized[suffix] != source:
+            raise ValueError(
+                f"source names {normalized[suffix]!r} and {source!r} have the same environment name"
+            )
+        path = value.get("path")
+        if not isinstance(path, str):
+            raise ValueError(f"source {source!r} has no path")
+        normalized[suffix] = source
+        environment[f"VSTREAM_SOURCE_{suffix}"] = path
+    return environment
+
+
+def _git_output(path: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(path), *args], capture_output=True, text=True
+    )
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def run_hook(config: Config, hook_name: str, stream_name: str) -> None:
     """Run a hook executable if it exists.
 
     Prints a warning on non-zero exit, does not abort.
@@ -67,7 +125,18 @@ def run_hook(config: Config, hook_name: str, args: list[str]) -> None:
         print(f"Warning: hook '{hook}' is not executable, skipping", file=sys.stderr)
         return
 
-    result = subprocess.run([str(hook), *args])
+    context = stream_context(config, stream_name)
+    environment = {
+        **os.environ,
+        **context_environment(context),
+        "VSTREAM_EVENT": hook_name,
+    }
+    result = subprocess.run(
+        [str(hook)],
+        input=json.dumps(context) + "\n",
+        text=True,
+        env=environment,
+    )
     if result.returncode != 0:
         print(
             f"Warning: hook '{hook_name}' exited with code {result.returncode}",
@@ -76,19 +145,14 @@ def run_hook(config: Config, hook_name: str, args: list[str]) -> None:
 
 
 def regenerate_configs(config: Config, stream_name: str) -> None:
-    """Run post-create hook to regenerate per-stream config files.
-
-    All config generation (e.g., fast-fstests.toml) is handled by hooks,
-    not by vstream core. This keeps vstream tool-agnostic.
-    """
-    stream_dir = get_stream_dir(config, stream_name)
+    """Re-run the generic post-create hook for a stream."""
     sources = list_sources_in_stream(config, stream_name)
 
     if not sources:
         print(f"No sources found in stream '{stream_name}'", file=sys.stderr)
         sys.exit(1)
 
-    run_hook(config, "post-create", [str(stream_dir), stream_name, *sources])
+    run_hook(config, "post-create", stream_name)
 
 
 # =============================================================================
@@ -443,9 +507,7 @@ def cmd_add(config: Config, cmd: AddCmd) -> None:
         sys.exit(1)
 
     # Re-run hooks so generated configs pick up the new source
-    sources = list_sources_in_stream(config, cmd.name)
-    stream_dir = get_stream_dir(config, cmd.name)
-    run_hook(config, "post-create", [str(stream_dir), cmd.name, *sources])
+    run_hook(config, "post-add", cmd.name)
 
 
 def cmd_delete(config: Config, cmd: DeleteCmd) -> None:
@@ -466,8 +528,8 @@ def cmd_delete(config: Config, cmd: DeleteCmd) -> None:
             print("Aborted")
             return
 
-    # Run post-delete hook before teardown
-    run_hook(config, "post-delete", [str(stream_dir), cmd.name])
+    # Run pre-delete hook while source context is still available.
+    run_hook(config, "pre-delete", cmd.name)
 
     # Remove worktrees
     all_removed = True
@@ -524,30 +586,13 @@ def cmd_status(config: Config, cmd: StatusCmd) -> None:
             )
             branch = branch_result.stdout.strip()
 
-            # Check for matching package
-            package_dir = config.packages_dir / source
-            has_build = (package_dir / "build.sh").exists()
-            has_run = (package_dir / "run.sh").exists()
-            package_info = ""
-            if has_build or has_run:
-                parts = []
-                if has_build:
-                    parts.append("build")
-                if has_run:
-                    parts.append("run")
-                package_info = f" [package: {'+'.join(parts)}]"
-
             if branch:
-                print(f"  {source}: {branch} ({ref}){package_info}")
+                print(f"  {source}: {branch} ({ref})")
             else:
-                print(f"  {source}: {ref} (detached){package_info}")
+                print(f"  {source}: {ref} (detached)")
     else:
         print("No sources found")
 
-    print()
-    ff_toml = stream_dir / "fast-fstests.toml"
-    if ff_toml.exists():
-        print(f"fast-fstests.toml: present")
 
 
 def cmd_list(config: Config) -> None:
@@ -675,7 +720,7 @@ def cmd_fork(config: Config, cmd: ForkCmd) -> None:
         if not create_worktree(repo, dst_worktree, cmd.branch, commit):
             print(f"Warning: Failed to create {source} worktree", file=sys.stderr)
 
-    # Copy non-worktree files (e.g., fast-fstests.toml) with path rewriting
+    # Copy non-worktree files with stream path rewriting.
     for entry in src_dir.iterdir():
         if entry.is_dir() and (entry / ".git").exists():
             continue  # Skip worktrees (already created above)
@@ -690,8 +735,7 @@ def cmd_fork(config: Config, cmd: ForkCmd) -> None:
             _ = dst_entry.write_text(content)
             print(f"Copied: {entry.name}")
 
-    # Run post-create hook
-    run_hook(config, "post-create", [str(dst_dir), cmd.new_name, *sources])
+    run_hook(config, "post-fork", cmd.new_name)
 
 
 def attach_stream(config: Config, name: str) -> None:
@@ -736,126 +780,35 @@ def cmd_attach(config: Config, cmd: AttachCmd) -> None:
     attach_stream(config, cmd.name)
 
 
-def cmd_build(config: Config, cmd: BuildCmd) -> None:
-    """Build all components in the stream by running matching package build scripts."""
-    stream_dir = get_stream_dir(config, cmd.name)
-    if not stream_dir.exists():
-        print(f"Stream not found: {cmd.name}", file=sys.stderr)
+def cmd_source(config: Config, cmd: SourceCmd) -> None:
+    """Print one source worktree path."""
+    source_dir = get_source_dir(config, cmd.name, cmd.source)
+    if not source_dir.is_dir() or not (source_dir / ".git").exists():
+        print(f"Source '{cmd.source}' not found in stream '{cmd.name}'", file=sys.stderr)
         sys.exit(1)
+    print(source_dir.resolve())
 
-    sources = list_sources_in_stream(config, cmd.name)
-    if not sources:
-        print(f"No sources found in stream '{cmd.name}'", file=sys.stderr)
+
+def cmd_context(config: Config, cmd: ContextCmd) -> None:
+    """Print a resolved stream context snapshot."""
+    context = stream_context(config, cmd.name)
+    if cmd.format == "json":
+        print(json.dumps(context, indent=2, sort_keys=True))
+        return
+    for name, value in context_environment(context).items():
+        print(f"export {name}={shlex.quote(value)}")
+
+
+def cmd_exec(config: Config, cmd: ExecCmd) -> None:
+    """Run an arbitrary command from the stream root."""
+    if not cmd.command:
+        print("No command specified. Pass it after --.", file=sys.stderr)
         sys.exit(1)
-
-    kernel_dir = stream_dir / "kernel"
-
-    # Build environment passed to all build scripts
-    env = {
-        **os.environ,
-        "STREAM_DIR": str(stream_dir),
-        "STREAM_NAME": cmd.name,
-        "KERNEL_DIR": str(kernel_dir),
-        "PACKAGES_DIR": str(config.packages_dir),
-        "STREAM_SOURCES": " ".join(sources),
-    }
-
-    # Run build.sh for each source that has a matching package
-    built_any = False
-    for source in sources:
-        build_script = config.packages_dir / source / "build.sh"
-        if not build_script.exists():
-            print(f"No build package for '{source}', skipping")
-            continue
-
-        print(f"Building {source}...")
-        result = subprocess.run(
-            ["bash", str(build_script)],
-            env=env,
-            cwd=str(stream_dir / source),
-        )
-        if result.returncode != 0:
-            print(f"Build failed for '{source}' (exit code {result.returncode})", file=sys.stderr)
-            sys.exit(1)
-        built_any = True
-
-    if not built_any:
-        print("No matching build packages found for any source", file=sys.stderr)
-        sys.exit(1)
-
-    print("Build complete")
-
-
-def cmd_run(config: Config, cmd: RunCmd) -> None:
-    """Boot a VM using a package's run.sh script."""
-    stream_dir = get_stream_dir(config, cmd.name)
-    if not stream_dir.exists():
-        print(f"Stream not found: {cmd.name}", file=sys.stderr)
-        sys.exit(1)
-
-    kernel_dir = stream_dir / "kernel"
-    if not kernel_dir.exists():
-        print(f"No kernel source in stream '{cmd.name}'", file=sys.stderr)
-        sys.exit(1)
-
-    sources = list_sources_in_stream(config, cmd.name)
-
-    env = {
-        **os.environ,
-        "STREAM_DIR": str(stream_dir),
-        "STREAM_NAME": cmd.name,
-        "KERNEL_DIR": str(kernel_dir),
-        "PACKAGES_DIR": str(config.packages_dir),
-        "STREAM_SOURCES": " ".join(sources),
-    }
-
-    if cmd.command:
-        import shlex
-        env["VSTREAM_CMD"] = shlex.join(cmd.command)
-
-    if cmd.package:
-        # Run with a specific package's run.sh
-        run_script = config.packages_dir / cmd.package / "run.sh"
-        if not run_script.exists():
-            print(f"No run package for '{cmd.package}'", file=sys.stderr)
-            available = [
-                p.parent.name
-                for p in config.packages_dir.glob("*/run.sh")
-            ]
-            if available:
-                print(f"Available run packages: {', '.join(available)}", file=sys.stderr)
-            sys.exit(1)
-
-        result = subprocess.run(
-            ["bash", str(run_script)],
-            env=env,
-        )
-        sys.exit(result.returncode)
-    else:
-        # Default: use boot.sh with no extra args (minimal VM)
-        boot_script = config.packages_dir / "_lib" / "boot.sh"
-        env["VNG_ARGS"] = ""
-        result = subprocess.run(
-            ["bash", str(boot_script)],
-            env=env,
-        )
-        sys.exit(result.returncode)
-
-
-def cmd_ssh(config: Config, cmd: SshCmd) -> None:
-    """SSH into a running VM."""
-    stream_dir = get_stream_dir(config, cmd.name)
-    if not stream_dir.exists():
-        print(f"Stream not found: {cmd.name}", file=sys.stderr)
-        sys.exit(1)
-
-    kernel_dir = stream_dir / "kernel"
-
-    vng_cmd = ["vng", "--ssh-client", str(cmd.port)]
-    if cmd.root:
-        vng_cmd.extend(["--user", "root"])
-    if cmd.command:
-        vng_cmd.extend(["--remote-cmd", cmd.command])
-
-    result = subprocess.run(vng_cmd, cwd=str(kernel_dir))
+    context = stream_context(config, cmd.name)
+    environment = {**os.environ, **context_environment(context)}
+    result = subprocess.run(
+        cmd.command,
+        cwd=str(get_stream_dir(config, cmd.name)),
+        env=environment,
+    )
     sys.exit(result.returncode)

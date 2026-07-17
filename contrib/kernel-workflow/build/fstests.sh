@@ -4,7 +4,7 @@
 # The fstests worktree is at $STREAM_DIR/fstests/ and is automatically
 # visible inside the VM at the same path (host rootfs is CoW-mounted).
 #
-# Environment (set by vstream):
+# Environment expected from the caller:
 #   STREAM_DIR - path to the stream directory
 
 set -e

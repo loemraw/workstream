@@ -1,7 +1,7 @@
 [project]
 name = "vstream"
 version = "0.1.0"
-description = "Manage development streams (git worktrees + virtme-ng)"
+description = "Manage development streams composed of git worktrees"
 requires-python = ">=3.12"
 dependencies = [
     "tyro>=0.9.31",
@@ -16,9 +16,15 @@ interactive = [
 [project.scripts]
 vstream = "vstream.__main__:main"
 
+[dependency-groups]
+dev = ["pytest>=8.4"]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/vstream"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

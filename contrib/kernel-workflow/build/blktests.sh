@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build blktests in-tree.
 #
-# Environment (set by vstream):
+# Environment expected from the caller:
 #   STREAM_DIR - path to the stream directory
 
 set -e

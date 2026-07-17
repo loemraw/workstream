@@ -5,7 +5,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, cast
+from typing import Annotated, Literal, cast
 
 import tomllib
 from tyro.conf import (
@@ -221,52 +221,36 @@ class ForkCmd:
 
 
 @dataclass
-class BuildCmd:
-    """Build all components in the current stream.
+class SourceCmd:
+    """Print the path to a source worktree."""
 
-    Runs packages/<source>/build.sh for each source present in the stream.
-    The kernel package auto-gathers kernel.config fragments from all packages.
-    """
+    source: Positional[str]
+    """Source name."""
 
     name: Annotated[str, arg(aliases=("-n",))] = field(default_factory=_detect_stream_from_cwd)
     """Stream name. Defaults to current stream (detected from cwd)."""
 
 
 @dataclass
-class RunCmd:
-    """Boot a VM with an optional test-harness package.
+class ContextCmd:
+    """Print versioned stream context."""
 
-    Runs packages/<package>/run.sh which defines the VM shape (CPUs, memory, disks)
-    and invokes vng. Trailing positional args become a one-shot command run in
-    place of an interactive shell. Use `--` if the command starts with a flag:
-    `vstream run -p fstests -- ./check -g auto`.
-    """
+    name: Annotated[str, arg(aliases=("-n",))] = field(default_factory=_detect_stream_from_cwd)
+    """Stream name. Defaults to current stream (detected from cwd)."""
 
-    package: Annotated[str | None, arg(aliases=("-p",))] = None
-    """Package name (e.g., fstests, blktests, fsperf). Omit for a minimal VM."""
+    format: Literal["json", "shell"] = "json"
+    """Output format."""
+
+
+@dataclass
+class ExecCmd:
+    """Run a command from a stream with stream context in the environment."""
 
     command: Positional[list[str]] = field(default_factory=list)
-    """Command to run in the VM. Opens an interactive shell if omitted."""
+    """Command and arguments to run."""
 
     name: Annotated[str, arg(aliases=("-n",))] = field(default_factory=_detect_stream_from_cwd)
     """Stream name. Defaults to current stream (detected from cwd)."""
-
-
-@dataclass
-class SshCmd:
-    """SSH into a running VM."""
-
-    name: Annotated[str, arg(aliases=("-n",))] = field(default_factory=_detect_stream_from_cwd)
-    """Stream name. Defaults to current stream (detected from cwd)."""
-
-    port: Annotated[int, arg(aliases=("-p",))] = 3000
-    """SSH port (VSOCK CID) to connect to."""
-
-    root: Annotated[bool, arg(aliases=("-r",))] = False
-    """Connect as root."""
-
-    command: Annotated[str | None, DisallowNone] = None
-    """Command to run in the VM. Opens interactive shell if omitted."""
 
 
 # Subcommand union type
@@ -281,9 +265,9 @@ Subcommand = (
     | Annotated[RegenCmd, subcommand("regen")]
     | Annotated[DirCmd, subcommand("dir")]
     | Annotated[ForkCmd, subcommand("fork")]
-    | Annotated[BuildCmd, subcommand("build")]
-    | Annotated[RunCmd, subcommand("run")]
-    | Annotated[SshCmd, subcommand("ssh")]
+    | Annotated[SourceCmd, subcommand("source")]
+    | Annotated[ContextCmd, subcommand("context")]
+    | Annotated[ExecCmd, subcommand("exec")]
 )
 
 
@@ -297,19 +281,17 @@ class Config:
     """Loaded configuration (from TOML + CLI)."""
 
     streams_dir: Path
-    packages_dir: Path
     hooks_dir: Path = field(default_factory=lambda: DEFAULT_CONFIG_PATH.parent / "hooks")
     sources: dict[str, Path] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.streams_dir = self.streams_dir.expanduser()
-        self.packages_dir = self.packages_dir.expanduser()
         self.hooks_dir = self.hooks_dir.expanduser()
 
 
 @dataclass
 class CLI:
-    """Manage development streams (git worktrees + virtme-ng).
+    """Manage development streams composed of git worktrees.
 
     Configuration is loaded from ~/.config/vstream/config.toml (or the path
     specified by VSTREAM_CONFIG_PATH environment variable).
@@ -327,7 +309,7 @@ class CLI:
 def load_config() -> Config:
     """Load configuration from TOML file.
 
-    Reads streams_dir, packages_dir, hooks_dir, and [sources] table.
+    Reads streams_dir, hooks_dir, and [sources] table.
     """
     config_path_str = os.getenv("VSTREAM_CONFIG_PATH")
     config_path = Path(config_path_str) if config_path_str else DEFAULT_CONFIG_PATH
@@ -342,9 +324,6 @@ def load_config() -> Config:
 
     streams_dir_val = data.get("streams_dir", "~/streams")
     streams_dir = Path(str(streams_dir_val))
-    packages_dir_val = data.get("packages_dir", "~/vstream/packages")
-    packages_dir = Path(str(packages_dir_val))
-
     hooks_dir_val = data.get("hooks_dir")
     if hooks_dir_val:
         hooks_dir = Path(str(hooks_dir_val))
@@ -358,7 +337,6 @@ def load_config() -> Config:
 
     return Config(
         streams_dir=streams_dir,
-        packages_dir=packages_dir,
         hooks_dir=hooks_dir,
         sources=sources,
     )

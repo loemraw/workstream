@@ -8,7 +8,7 @@ import tyro
 from .commands import (
     cmd_add,
     cmd_attach,
-    cmd_build,
+    cmd_context,
     cmd_delete,
     cmd_dir,
     cmd_fork,
@@ -16,24 +16,24 @@ from .commands import (
     cmd_list,
     cmd_new,
     cmd_regen,
-    cmd_run,
-    cmd_ssh,
+    cmd_source,
+    cmd_exec,
     cmd_status,
 )
 from .config import (
     AddCmd,
     AttachCmd,
-    BuildCmd,
     CLI,
+    ContextCmd,
     DeleteCmd,
     DirCmd,
+    ExecCmd,
     ForkCmd,
     GcCmd,
     ListCmd,
     NewCmd,
     RegenCmd,
-    RunCmd,
-    SshCmd,
+    SourceCmd,
     StatusCmd,
     load_config,
 )
@@ -66,18 +66,18 @@ def main() -> None:
                 cmd_dir(config, cmd)
             case ForkCmd() as cmd:
                 cmd_fork(config, cmd)
-            case BuildCmd() as cmd:
-                cmd_build(config, cmd)
-            case RunCmd() as cmd:
-                cmd_run(config, cmd)
-            case SshCmd() as cmd:
-                cmd_ssh(config, cmd)
+            case SourceCmd() as cmd:
+                cmd_source(config, cmd)
+            case ContextCmd() as cmd:
+                cmd_context(config, cmd)
+            case ExecCmd() as cmd:
+                cmd_exec(config, cmd)
     except KeyboardInterrupt:
         sys.exit(130)
     except PermissionError as e:
         print(f"Permission denied: {e}", file=sys.stderr)
         sys.exit(1)
-    except (OSError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
