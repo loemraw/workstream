@@ -31,9 +31,6 @@ context document on stdin and these environment variables:
 
 Hook failures are warnings and do not roll back the stream operation.
 
-The `vstream` command, old configuration location, and `VSTREAM_*` environment
-variables remain as compatibility aliases during the rename transition.
-
 ## Vmrun integration
 
 Source `shell-integration.sh` to install the personal `vm` and `ff` helpers.

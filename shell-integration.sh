@@ -27,11 +27,6 @@ _workstream_context_run() {
     return "$exit_code"
 }
 
-# Transitional compatibility for callers of the old private helper.
-_vstream_context_run() {
-    _workstream_context_run "$@"
-}
-
 # Run a command in a disposable VM for the current stream. With no arguments,
 # or with an explicit `shell`, open an interactive target shell.
 vm() {

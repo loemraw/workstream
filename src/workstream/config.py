@@ -20,22 +20,14 @@ from tyro.constructors import MISSING_NONPROP  # pyright: ignore[reportAny]
 
 
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "workstream" / "config.toml"
-LEGACY_CONFIG_PATH = Path.home() / ".config" / "vstream" / "config.toml"
 
 
 def resolve_config_path() -> Path:
-    """Resolve canonical configuration, falling back to the vstream location."""
+    """Resolve the configured workstream configuration path."""
     config_path = os.getenv("WORKSTREAM_CONFIG_PATH")
     if config_path:
         return Path(config_path).expanduser()
-
-    legacy_path = os.getenv("VSTREAM_CONFIG_PATH")
-    if legacy_path:
-        return Path(legacy_path).expanduser()
-
-    if DEFAULT_CONFIG_PATH.exists() or not LEGACY_CONFIG_PATH.exists():
-        return DEFAULT_CONFIG_PATH
-    return LEGACY_CONFIG_PATH
+    return DEFAULT_CONFIG_PATH
 
 
 # =============================================================================
@@ -343,8 +335,7 @@ class CLI:
     """Manage development streams composed of git worktrees.
 
     Configuration is loaded from ~/.config/workstream/config.toml (or the path
-    specified by WORKSTREAM_CONFIG_PATH). The old vstream path and environment
-    variable remain available during migration.
+    specified by WORKSTREAM_CONFIG_PATH).
     """
 
     subcommand: Annotated[Subcommand, OmitSubcommandPrefixes]

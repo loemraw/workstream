@@ -39,10 +39,11 @@ from .config import (
 )
 
 
-def _main(prog: str) -> None:
+def main() -> None:
+    """Run the workstream command."""
     try:
         config = load_config()
-        cli = tyro.cli(CLI, prog=prog)  # pyright: ignore[reportAny]
+        cli = tyro.cli(CLI, prog="workstream")  # pyright: ignore[reportAny]
 
         match cli.subcommand:
             case NewCmd() as cmd:
@@ -79,16 +80,6 @@ def _main(prog: str) -> None:
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
-
-
-def main() -> None:
-    """Run the canonical workstream command."""
-    _main("workstream")
-
-
-def legacy_main() -> None:
-    """Run the transitional vstream compatibility command."""
-    _main("vstream")
 
 
 if __name__ == "__main__":

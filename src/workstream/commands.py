@@ -93,12 +93,7 @@ def context_environment(context: dict[str, object]) -> dict[str, str]:
         or not isinstance(sources, dict)
     ):
         raise ValueError("invalid stream context")
-    environment = {
-        "WORKSTREAM_NAME": name,
-        "WORKSTREAM_DIR": root,
-        "VSTREAM_NAME": name,
-        "VSTREAM_DIR": root,
-    }
+    environment = {"WORKSTREAM_NAME": name, "WORKSTREAM_DIR": root}
     normalized: dict[str, str] = {}
     for source, value in cast(dict[object, object], sources).items():
         if not isinstance(source, str) or not isinstance(value, dict):
@@ -113,7 +108,6 @@ def context_environment(context: dict[str, object]) -> dict[str, str]:
             raise ValueError(f"source {source!r} has no path")
         normalized[suffix] = source
         environment[f"WORKSTREAM_SOURCE_{suffix}"] = path
-        environment[f"VSTREAM_SOURCE_{suffix}"] = path
     return environment
 
 
@@ -141,7 +135,6 @@ def run_hook(config: Config, hook_name: str, stream_name: str) -> None:
         **os.environ,
         **context_environment(context),
         "WORKSTREAM_EVENT": hook_name,
-        "VSTREAM_EVENT": hook_name,
     }
     result = subprocess.run(
         [str(hook)],
@@ -402,7 +395,6 @@ def format_relative_time(dt: datetime) -> str:
 # =============================================================================
 
 REAP_FILE = ".workstream-reap-at"  # inside a stream dir; holds epoch seconds
-LEGACY_REAP_FILE = ".vstream-reap-at"
 
 _DURATION_RE = re.compile(r"(\d+)\s*([dhms])", re.IGNORECASE)
 
@@ -434,27 +426,13 @@ def _reap_unit(stream_name: str) -> str:
     return "workstream-reap-" + re.sub(r"[^A-Za-z0-9_.-]", "_", stream_name)
 
 
-def _legacy_reap_unit(stream_name: str) -> str:
-    return "vstream-reap-" + re.sub(r"[^A-Za-z0-9_.-]", "_", stream_name)
-
-
-def _find_reap_file(stream_dir: Path) -> Path | None:
-    for name in (REAP_FILE, LEGACY_REAP_FILE):
-        path = stream_dir / name
-        if path.exists():
-            return path
-    return None
-
-
 def schedule_reap(config: Config, stream_name: str, seconds: int) -> None:
     """Record an expiry and schedule a systemd transient timer to delete the stream."""
     stream_dir = get_stream_dir(config, stream_name)
     expiry = datetime.now() + timedelta(seconds=seconds)
     _ = (stream_dir / REAP_FILE).write_text(str(int(expiry.timestamp())))
 
-    workstream_bin = (
-        shutil.which("workstream") or shutil.which("vstream") or sys.argv[0]
-    )
+    workstream_bin = shutil.which("workstream") or sys.argv[0]
     unit = _reap_unit(stream_name)
     result = subprocess.run(
         [
@@ -486,12 +464,11 @@ def schedule_reap(config: Config, stream_name: str, seconds: int) -> None:
 
 def cancel_reap(stream_name: str) -> None:
     """Best-effort stop of a scheduled reap timer."""
-    for unit in (_reap_unit(stream_name), _legacy_reap_unit(stream_name)):
-        _ = subprocess.run(
-            ["systemctl", "--user", "stop", f"{unit}.timer"],
-            capture_output=True,
-            text=True,
-        )
+    _ = subprocess.run(
+        ["systemctl", "--user", "stop", f"{_reap_unit(stream_name)}.timer"],
+        capture_output=True,
+        text=True,
+    )
 
 
 # =============================================================================
@@ -677,8 +654,8 @@ def cmd_list(config: Config) -> None:
         mtime = datetime.fromtimestamp(stream_dir.stat().st_mtime)
         time_str = format_relative_time(mtime)
         ttl = ""
-        reap_file = _find_reap_file(stream_dir)
-        if reap_file is not None:
+        reap_file = stream_dir / REAP_FILE
+        if reap_file.exists():
             try:
                 rem = int(
                     float(reap_file.read_text().strip()) - datetime.now().timestamp()
@@ -698,8 +675,8 @@ def cmd_gc(config: Config, cmd: GcCmd) -> None:
     for stream_dir in sorted(config.streams_dir.iterdir()):
         if not stream_dir.is_dir():
             continue
-        reap_file = _find_reap_file(stream_dir)
-        if reap_file is None:
+        reap_file = stream_dir / REAP_FILE
+        if not reap_file.exists():
             continue
         try:
             expiry = float(reap_file.read_text().strip())
